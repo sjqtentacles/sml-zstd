@@ -1,5 +1,7 @@
 # sml-zstd
 
+[![CI](https://github.com/sjqtentacles/sml-zstd/actions/workflows/ci.yml/badge.svg)](https://github.com/sjqtentacles/sml-zstd/actions/workflows/ci.yml)
+
 Pure [Standard ML](https://en.wikipedia.org/wiki/Standard_ML) implementation of
 the **Zstandard** ([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)) frame
 format — full decompression plus a simple raw-block compressor — with **zero
