@@ -1,0 +1,9 @@
+(* Source files for the sml-zstd library, in dependency order. *)
+
+$(SML_LIB)/basis/basis.mlb
+
+bitio.sml
+fse.sml
+huff.sml
+zstd.sig
+zstd.sml

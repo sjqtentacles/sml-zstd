@@ -1,0 +1,9 @@
+$(SML_LIB)/basis/basis.mlb
+
+../lib/github.com/sjqtentacles/sml-zstd/sources.mlb
+
+harness.sml
+fixtures.sml
+test.sml
+entry.sml
+main.sml
