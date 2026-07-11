@@ -13,7 +13,7 @@ LIBDIR     := lib/github.com/sjqtentacles/sml-zstd
 TEST_MLB   := test/sources.mlb
 SRCS       := $(wildcard $(LIBDIR)/*.sml $(LIBDIR)/*.sig) $(wildcard test/*.sml) $(TEST_MLB) $(LIBDIR)/sources.mlb
 
-.PHONY: all test poly test-poly verify-identical all-tests example fixtures clean
+.PHONY: all test poly test-poly verify-identical all-tests example fixtures clean example-poly
 
 all: $(BIN)/test-mlton
 
@@ -32,6 +32,10 @@ test-poly: $(BIN)/test-poly
 	$(BIN)/test-poly
 
 all-tests: test test-poly verify-identical
+
+# Demos are top-level scripts; run them under Poly/ML via use-loading.
+example-poly:
+	sh tools/polybuild -r examples/sources.mlb
 
 example: $(BIN)/demo
 	./$(BIN)/demo
