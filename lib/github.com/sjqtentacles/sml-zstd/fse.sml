@@ -179,7 +179,11 @@ struct
       val () = initState (dt, data, base, state2, offset)
       val weights = Array.array (MAX_SYMBS + 1, 0)
       val n = ref 0
-      fun put v = ( Array.update (weights, !n, v); n := !n + 1 )
+      (* 256 symbols at most, and the weight of the last one is implied. This
+         also ends a table whose states consume no bits. *)
+      fun put v =
+        if !n >= MAX_SYMBS - 1 then raiseZ ()
+        else ( Array.update (weights, !n, v); n := !n + 1 )
       fun loop () =
         ( put (decodeSymbol (dt, data, base, state1, offset));
           if !offset < 0 then put (peekSymbol (dt, !state2))

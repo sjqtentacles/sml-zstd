@@ -14,7 +14,10 @@ sig
      coding, so it does not reduce size. *)
   val compress   : Word8Vector.vector -> Word8Vector.vector
 
-  (* Decompress a single Zstandard frame back into the original bytes.
+  (* Decompress Zstandard data back into the original bytes. The input is one
+     or more frames, whose contents are concatenated; skippable frames are
+     passed over. Every byte must belong to a frame, and a frame's content must
+     match the size its header declares.
 
      Implements the frame format, block framing (Raw / RLE / Compressed),
      the literals section (Raw / RLE / Huffman / Treeless), the FSE-coded
