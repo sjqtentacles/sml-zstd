@@ -23,7 +23,8 @@ reconstructs the original bytes.
   sequences section, then runs LZ-style sequence execution (with the three
   repeat offsets) to rebuild the output.
 - **Compressor** — emits **Raw blocks** (block type 0) wrapped in a valid
-  single-segment frame carrying the frame content size. The output is a fully
+  frame carrying the frame content size (single-segment up to 128 KiB of input,
+  a 128 KiB window beyond that). The output is a fully
   valid Zstandard stream that the reference `zstd` CLI decodes correctly; it
   does no entropy coding, so it does not shrink data (size ≈ input + framing
   overhead). Its job is to produce spec-correct frames, not small ones.
@@ -87,8 +88,11 @@ sig
 end
 ```
 
-`decompress` raises `Zstd` on a bad magic number, a truncated frame or block,
-reserved/invalid field values, or a frame that requires a dictionary.
+`decompress` concatenates the contents of all frames in the input and passes
+over skippable frames. It raises `Zstd` on a bad magic number, bytes after the
+last frame, a truncated frame or block, reserved/invalid field values, a block
+or frame whose size disagrees with its header, or a frame that requires a
+dictionary.
 
 ## What's implemented
 
@@ -97,6 +101,7 @@ reserved/invalid field values, or a frame that requires a dictionary.
 | Area | Status |
 | --- | --- |
 | Frame header (FHD, window descriptor, all 4 frame-content-size widths, dictionary-id rules) | implemented + tested |
+| Concatenated and skippable frames | implemented + tested |
 | Content checksum (parsed and skipped) | implemented + tested (the `-19` reference frames carry one) |
 | Block framing: Raw / RLE / Compressed | implemented + tested |
 | Literals: Raw, Huffman 1-stream, Huffman 4-stream, Treeless | implemented + tested |
@@ -158,7 +163,7 @@ make test        # MLton
 make test-poly   # Poly/ML
 ```
 
-Both compilers report `27 passed, 0 failed`, with byte-identical output.
+Both compilers report `63 passed, 0 failed`, with byte-identical output.
 
 ## License
 

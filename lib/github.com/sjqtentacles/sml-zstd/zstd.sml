@@ -4,6 +4,7 @@
    (doc/educational_decoder/zstd_decompress.c), built on the FSE / Huffman /
    bitstream primitives in fse.sml, huff.sml and bitio.sml. It implements:
 
+     - concatenated and skippable frames;
      - the frame header (descriptor, window descriptor, dictionary-id rules,
        frame content size);
      - block framing: Raw, RLE and Compressed blocks, with the last-block flag;
@@ -208,9 +209,13 @@ struct
     end
 
   (* ======================= sequence execution =========================== *)
-  fun executeSequences (ctx : ctx, literals : W8V.vector, seqs) =
+  (* `blockMax` bounds the bytes this block may add to the output. *)
+  fun executeSequences (ctx : ctx, literals : W8V.vector, seqs, blockMax) =
     let
       val out = #out ctx
+      val start = outLen out
+      fun checkRoom n =
+        if n > blockMax - (outLen out - start) then raise Zstd else ()
       val rep = #rep ctx
       val litTotal = W8V.length literals
       val litPos = ref 0
@@ -218,7 +223,8 @@ struct
       fun copyLiterals n =
         if n > litTotal - !litPos then raise Zstd
         else
-          ( let
+          ( checkRoom n;
+            let
               fun loop i =
                 if i >= n then ()
                 else ( pushByte out (W8V.sub (literals, !litPos + i)); loop (i + 1) )
@@ -251,6 +257,7 @@ struct
       fun matchCopy (offset, mlen) =
         let
           val () = if offset < 1 orelse offset > outLen out then raise Zstd else ()
+          val () = checkRoom mlen
           fun loop k =
             if k >= mlen then ()
             else ( pushByte out (getOut out (outLen out - offset)); loop (k + 1) )
@@ -271,24 +278,27 @@ struct
       val () = copyLiterals (litTotal - !litPos)
     in () end
 
-  fun decompressBlock (ctx : ctx, strm : istream) =
+  fun decompressBlock (ctx : ctx, strm : istream, blockMax) =
     let
       val literals = decodeLiterals (ctx, strm)
       val seqs = decodeSequences (ctx, strm)
     in
-      executeSequences (ctx, literals, seqs)
+      executeSequences (ctx, literals, seqs, blockMax)
     end
 
   (* ============================== frame ================================== *)
-  fun decompress (input : W8V.vector) : W8V.vector =
+  (* read an unsigned little-endian field of `n` bytes; unlike `readBits` the
+     value may exceed MLton's 32-bit int *)
+  fun readLE (strm, n) : LargeInt.int =
     let
-      val strm = makeIstream input
-      val () = if istreamLen strm < 4 then raise Zstd else ()
-      val m0 = readByte strm and m1 = readByte strm
-      val m2 = readByte strm and m3 = readByte strm
-      val () = if not (m0 = 0x28 andalso m1 = 0xB5 andalso m2 = 0x2F andalso m3 = 0xFD)
-               then raise Zstd else ()
+      fun loop (i, scale, acc) =
+        if i >= n then acc
+        else loop (i + 1, scale * 256, acc + scale * LargeInt.fromInt (readByte strm))
+    in loop (0, 1, 0) end
 
+  (* decode one Zstandard frame; the magic number has been read *)
+  fun decompressFrame (strm : istream) : W8V.vector =
+    let
       val fhd = readByte strm
       val fcsFlag = fhd div 64
       val singleSeg = (fhd div 32) mod 2
@@ -297,9 +307,15 @@ struct
       val dictFlag = fhd mod 4
       val () = if reserved <> 0 then raise Zstd else ()
 
-      (* window descriptor (ignored; offset validity is checked against the
-         current output length during sequence execution) *)
-      val () = if singleSeg = 0 then ignore (readByte strm) else ()
+      (* window descriptor; offset validity is checked against the current
+         output length during sequence execution *)
+      val windowDesc =
+        if singleSeg = 0 then
+          let
+            val b = readByte strm
+            val base = IntInf.pow (2, 10 + b div 8)
+          in SOME (base + base div 8 * LargeInt.fromInt (b mod 8)) end
+        else NONE
 
       (* dictionary id — unsupported if present and non-zero *)
       val () =
@@ -311,12 +327,21 @@ struct
           in chk 0 end
         else ()
 
-      (* frame content size (consumed but not needed) *)
-      val () =
-        if singleSeg = 1 orelse fcsFlag > 0 then
-          let val n = case fcsFlag of 0 => 1 | 1 => 2 | 2 => 4 | 3 => 8 | _ => 1
-          in advanceInput strm n end
-        else ()
+      (* frame content size; the 2-byte form is offset by 256 *)
+      val contentSize =
+        case fcsFlag of
+            0 => if singleSeg = 1 then SOME (readLE (strm, 1)) else NONE
+          | 1 => SOME (readLE (strm, 2) + 256)
+          | 2 => SOME (readLE (strm, 4))
+          | _ => SOME (readLE (strm, 8))
+
+      (* Block_Maximum_Size: the smaller of Window_Size and 128 KiB. A
+         single-segment frame's window is its content size. *)
+      val blockMax =
+        case (windowDesc, contentSize) of
+            (SOME w, _) => LargeInt.toInt (LargeInt.min (w, LargeInt.fromInt BLOCK_SIZE_MAX))
+          | (NONE, SOME c) => LargeInt.toInt (LargeInt.min (c, LargeInt.fromInt BLOCK_SIZE_MAX))
+          | (NONE, NONE) => raise Zstd
 
       val ctx : ctx =
         { out = makeOstream (), huff = ref NONE, ll = ref NONE, ml = ref NONE,
@@ -327,26 +352,59 @@ struct
           val lastBlock = readBits strm 1
           val blockType = readBits strm 2
           val blockLen = readBits strm 21
+          val () = if blockLen > blockMax then raise Zstd else ()
         in
           ( case blockType of
                 0 => let val base = getReadPtr strm blockLen
-                     in appendBytes (#out ctx) (input, base, blockLen) end
+                     in appendBytes (#out ctx) (#data strm, base, blockLen) end
               | 1 => let val b = Word8.fromInt (readByte strm)
                      in pushRepeat (#out ctx) (b, blockLen) end
               | 2 => let val sub = subIstream strm blockLen
-                     in decompressBlock (ctx, sub) end
+                     in decompressBlock (ctx, sub, blockMax) end
               | _ => raise Zstd );
           if lastBlock = 1 then () else blockLoop ()
         end
       val () = blockLoop ()
       val () = if checksumFlag = 1 then advanceInput strm 4 else ()
+      val () =
+        case contentSize of
+            SOME c => if c <> LargeInt.fromInt (outLen (#out ctx)) then raise Zstd else ()
+          | NONE => ()
     in
       toVector (#out ctx)
     end
 
+  (* Decode every frame of the input and concatenate their contents. Skippable
+     frames (magic 0x184D2A50 to 0x184D2A5F, 4-byte length) add nothing. *)
+  fun decompress (input : W8V.vector) : W8V.vector =
+    let
+      val strm = makeIstream input
+      fun frames acc =
+        let
+          val m0 = readByte strm val m1 = readByte strm
+          val m2 = readByte strm val m3 = readByte strm
+          val acc =
+            if m0 = 0x28 andalso m1 = 0xB5 andalso m2 = 0x2F andalso m3 = 0xFD
+            then decompressFrame strm :: acc
+            else if m0 div 16 = 5 andalso m1 = 0x2A andalso m2 = 0x4D andalso m3 = 0x18
+            then
+              let val size = readLE (strm, 4) in
+                if size > LargeInt.fromInt (istreamLen strm) then raise Zstd
+                else ( advanceInput strm (LargeInt.toInt size); acc )
+              end
+            else raise Zstd
+        in
+          if istreamLen strm > 0 then frames acc else W8V.concat (List.rev acc)
+        end
+    in
+      frames []
+    end
+
   (* ============================ compressor =============================== *)
   (* Wrap `input` in a valid Zstandard frame using uncompressed Raw_Blocks.
-     Single_Segment_flag is set, so Window_Size == Frame_Content_Size. *)
+     Up to one block of input, Single_Segment_flag is set, so Window_Size ==
+     Frame_Content_Size. Beyond that the frame declares a 128 KiB window, all
+     that Raw_Blocks need: decoders refuse frames with a very large window. *)
   fun compress (input : W8V.vector) : W8V.vector =
     let
       val n = W8V.length input
@@ -354,13 +412,16 @@ struct
       (* magic *)
       val () = ( pushInt ob 0x28; pushInt ob 0xB5; pushInt ob 0x2F; pushInt ob 0xFD )
 
-      (* frame header: single-segment + frame content size; no checksum/dict *)
+      (* frame header: window descriptor unless single-segment, then frame
+         content size; no checksum/dict *)
       val (fcsFlag, fcsBytes, fcsVal) =
         if n < 256 then (0, 1, n)
         else if n < 65536 + 256 then (1, 2, n - 256)
-        else (2, 4, n)
-      val fhd = fcsFlag * 64 + 32   (* single_segment_flag = 1 *)
-      val () = pushInt ob fhd
+        else if LargeInt.fromInt n < 4294967296 then (2, 4, n)
+        else (3, 8, n)
+      val () =
+        if n <= BLOCK_SIZE_MAX then pushInt ob (fcsFlag * 64 + 32)
+        else ( pushInt ob (fcsFlag * 64); pushInt ob 0x38 )
       fun emitLE (value, nbytes) =
         let
           fun loop i =
